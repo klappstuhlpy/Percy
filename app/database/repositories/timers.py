@@ -146,11 +146,14 @@ class TimersRepository(BaseRepository):
     async def get_next_due(
             self, days: int = 7, *, connection: asyncpg.Connection | None = None
     ) -> asyncpg.Record | None:
-        """Fetches the soonest-expiring timer due within ``days``, or ``None`` if none is ready."""
+        """Fetches the soonest-expiring timer due within ``days``, or ``None`` if none is ready.
+
+        ``expires`` is always stored in UTC; ``timezone`` is only the zone the user asked in.
+        """
         query = """
             SELECT *
             FROM timers
-            WHERE (expires AT TIME ZONE timezone) < (CURRENT_TIMESTAMP + $1::interval)
+            WHERE expires < ((now() AT TIME ZONE 'utc') + $1::interval)
             ORDER BY expires
             LIMIT 1;
         """

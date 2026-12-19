@@ -239,10 +239,7 @@ class Music(Cog):
 
     async def _purge_music_channels(self) -> None:
         """Delete non-pinned messages that accumulated in music panel channels while offline."""
-        rows = await self.bot.db.fetch(
-            "SELECT id, music_panel_channel_id, music_panel_message_id FROM guild_config "
-            "WHERE music_panel_channel_id IS NOT NULL AND music_panel_message_id IS NOT NULL"
-        )
+        rows = await self.bot.db.guilds.get_music_panels()
         for row in rows:
             channel = self.bot.get_channel(row["music_panel_channel_id"])
             if channel is None or not isinstance(channel, discord.TextChannel):

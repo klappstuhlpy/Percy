@@ -30,6 +30,15 @@ class GuildsRepository(BaseRepository):
 
     # -- guild_config -----------------------------------------------------
 
+    async def get_music_panels(self) -> list[asyncpg.Record]:
+        """Every guild's music panel channel and message."""
+        query = """
+            SELECT id, music_panel_channel_id, music_panel_message_id
+            FROM guild_config
+            WHERE music_panel_channel_id IS NOT NULL AND music_panel_message_id IS NOT NULL;
+        """
+        return await self.fetch(query)
+
     async def get_config_record(self, guild_id: int) -> asyncpg.Record:
         """Fetches the config row for a guild, inserting a default row if absent."""
         record = await self.fetchrow("SELECT * FROM guild_config WHERE id=$1;", guild_id)

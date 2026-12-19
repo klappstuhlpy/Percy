@@ -62,7 +62,7 @@ from config import DatabaseConfig, Emojis
 from .migrations import MigrationRunner
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Generator, Iterator, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Iterator, Sequence
     from typing import Self, TypeVar
 
     from app.core import Bot
@@ -158,6 +158,7 @@ class _Database:
         self.loop: asyncio.AbstractEventLoop = loop or asyncio.get_running_loop()
         self.signals = CacheSignalHub()
         self.query_tracker = QueryTracker()
+        self.query_tracker.start_stall_watch(self.loop)
         self._internal_pool: asyncpg.Pool | None = None
         self._ready: asyncio.Event = asyncio.Event()
         self._connect_task: asyncio.Task = self.loop.create_task(self._connect())
@@ -210,6 +211,7 @@ class _Database:
 
     async def close(self) -> None:
         """Closes the connection pool."""
+        self.query_tracker.stop_stall_watch()
         if self._internal_pool is not None:
             await self._internal_pool.close()
             self._internal_pool = None
@@ -231,17 +233,26 @@ class _Database:
         if self._internal_pool is None:
             await self._ready.wait()
 
-    @contextlib.contextmanager
-    def _observe(self, query: str) -> Generator[None]:
-        """Times a query into the tracker and logs the statement if it errors."""
-        start = time.perf_counter()
+    @contextlib.asynccontextmanager
+    async def _observe(self, query: str) -> AsyncIterator[asyncpg.Connection]:
+        """Yields a pooled connection; times the query, split by cause, and logs the statement if it errors."""
+        await self._ensure_ready()
+        tracker = self.query_tracker
+        start, stall_before, pool_wait_ms = time.perf_counter(), tracker.loop_stall_ms, 0.0
         try:
-            yield
+            async with self.pool.acquire() as connection:
+                pool_wait_ms = (time.perf_counter() - start) * 1000.0
+                yield connection
         except asyncpg.PostgresError:
             log.error("Query failed after %.1fms: %s", (time.perf_counter() - start) * 1000.0, _one_line(query))
             raise
         finally:
-            self.query_tracker.record(query, (time.perf_counter() - start) * 1000.0)
+            tracker.record(
+                query,
+                (time.perf_counter() - start) * 1000.0,
+                pool_wait_ms=pool_wait_ms,
+                loop_stall_ms=tracker.loop_stall_ms - stall_before,
+            )
 
     def acquire(self, *, timeout: float | None = None) -> asyncpg.pool.PoolAcquireContext:
         """Acquires a pooled connection (use ``async with``), e.g. for multi-statement transactions."""
@@ -251,24 +262,20 @@ class _Database:
         return self.pool.release(conn, timeout=timeout)  # type: ignore[arg-type]
 
     async def execute(self, query: str, *args: Any, timeout: float | None = None) -> str:
-        await self._ensure_ready()
-        with self._observe(query):
-            return await self.pool.execute(query, *args, timeout=timeout)
+        async with self._observe(query) as connection:
+            return await connection.execute(query, *args, timeout=timeout)
 
     async def fetch(self, query: str, *args: Any, timeout: float | None = None) -> list[Any]:
-        await self._ensure_ready()
-        with self._observe(query):
-            return await self.pool.fetch(query, *args, timeout=timeout)
+        async with self._observe(query) as connection:
+            return await connection.fetch(query, *args, timeout=timeout)
 
     async def fetchrow(self, query: str, *args: Any, timeout: float | None = None) -> asyncpg.Record | None:
-        await self._ensure_ready()
-        with self._observe(query):
-            return await self.pool.fetchrow(query, *args, timeout=timeout)
+        async with self._observe(query) as connection:
+            return await connection.fetchrow(query, *args, timeout=timeout)
 
     async def fetchval(self, query: str, *args: Any, column: str | int = 0, timeout: float | None = None) -> Any:
-        await self._ensure_ready()
-        with self._observe(query):
-            return await self.pool.fetchval(query, *args, column=column, timeout=timeout)
+        async with self._observe(query) as connection:
+            return await connection.fetchval(query, *args, column=column, timeout=timeout)
 
     def pool_stats(self) -> PoolStats:
         """Returns a structured snapshot of the pool for the health report.
