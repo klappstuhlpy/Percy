@@ -28,7 +28,7 @@ from app.core import (
     store_true,
 )
 from app.services.comics import ComicIngest
-from app.utils import cache, truncate
+from app.utils import cache, join_lines_limited
 from app.utils.lock import lock, lock_arg, lock_from
 from app.utils.tasks import Scheduler, scheduled_coroutine
 from config import Emojis, default_prefix, locg_api_url
@@ -368,7 +368,9 @@ class Comics(Cog):
             The summary card.
         """
         container = discord.ui.Container(accent_colour=brand.colour)
-        container.add_item(discord.ui.TextDisplay(f'## {brand.value} Comics • Summary'))
+        header = f'## {brand.value} Comics • Summary'
+        footer = f'-# {brand.copyright}' if brand.copyright else ''
+        container.add_item(discord.ui.TextDisplay(header))
         container.add_item(discord.ui.Separator())
 
         lines: list[str] = []
@@ -381,15 +383,17 @@ class Comics(Cog):
                 info.append(f'[Read More]({cs_cm.url})')
             lines.append(f'**{cs_cm.title}** — {" **×** ".join(info) if info else "…"}')
 
-        container.add_item(discord.ui.TextDisplay(truncate('\n'.join(lines), 3900) or '…'))
+        # The 4000-character limit covers every TextDisplay; 50 is room for the "and N more" line.
+        budget = 4000 - len(header) - len(footer) - 50
+        container.add_item(discord.ui.TextDisplay(join_lines_limited(lines, budget) or '…'))
 
         if jump_button is not None:
             container.add_item(discord.ui.Separator())
             container.add_item(discord.ui.ActionRow(jump_button))
 
-        if brand.copyright:
+        if footer:
             container.add_item(discord.ui.Separator())
-            container.add_item(discord.ui.TextDisplay(f'-# {brand.copyright}'))
+            container.add_item(discord.ui.TextDisplay(footer))
 
         return container
 
